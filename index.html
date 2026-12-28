@@ -1,0 +1,737 @@
+<!DOCTYPE html>
+<html lang="ko">
+<head>
+    <meta charset="UTF-8">
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <title>퀴즈 문제 자동 추출기</title>
+    <!-- Tailwind CSS -->
+    <script src="https://cdn.tailwindcss.com"></script>
+    <!-- Font Awesome -->
+    <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+    <!-- JSZip -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/jszip/3.10.1/jszip.min.js"></script>
+    <!-- PDF.js -->
+    <script src="https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.min.js"></script>
+    <script>
+        pdfjsLib.GlobalWorkerOptions.workerSrc = 'https://cdnjs.cloudflare.com/ajax/libs/pdf.js/2.16.105/pdf.worker.min.js';
+    </script>
+    <style>
+        body {
+            font-family: 'Inter', -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, "Helvetica Neue", Arial, sans-serif;
+            background-color: #f3f4f6;
+        }
+        .spreadsheet-container {
+            overflow-x: auto;
+            max-height: 60vh;
+        }
+        table {
+            border-collapse: collapse;
+            width: 100%;
+            min-width: 1200px;
+            background-color: white;
+            box-shadow: 0 4px 6px -1px rgba(0, 0, 0, 0.1), 0 2px 4px -1px rgba(0, 0, 0, 0.06);
+        }
+        th, td {
+            border: 1px solid #d1d5db;
+            padding: 8px 12px;
+            text-align: left;
+            font-size: 0.875rem;
+            vertical-align: top;
+        }
+        th {
+            background-color: #fef08a;
+            font-weight: 600;
+            color: #374151;
+            position: sticky;
+            top: 0;
+            z-index: 10;
+        }
+        .header-cell {
+            background-color: #f3f4f6;
+            text-align: center;
+            font-weight: bold;
+            color: #6b7280;
+            width: 40px;
+        }
+        tr:nth-child(even) td:not(.header-cell) {
+            background-color: #f9fafb;
+        }
+        .drop-zone {
+            border: 2px dashed #9ca3af;
+            border-radius: 0.5rem;
+            transition: all 0.3s ease;
+        }
+        .drop-zone.dragover {
+            border-color: #3b82f6;
+            background-color: #eff6ff;
+        }
+        #loadingOverlay {
+            backdrop-filter: blur(4px);
+        }
+        .spinner {
+            border: 4px solid rgba(255, 255, 255, 0.3);
+            border-radius: 50%;
+            border-top: 4px solid #3b82f6;
+            width: 40px;
+            height: 40px;
+            animation: spin 1s linear infinite;
+        }
+        @keyframes spin {
+            0% { transform: rotate(0deg); }
+            100% { transform: rotate(360deg); }
+        }
+    </style>
+</head>
+<body class="min-h-screen text-gray-800 p-4 md:p-8 relative">
+
+    <div class="max-w-6xl mx-auto space-y-6">
+        <!-- Header -->
+        <header class="bg-white p-6 rounded-xl shadow-sm border border-gray-200 flex flex-col md:flex-row md:items-center md:justify-between gap-4">
+            <div>
+                <h1 class="text-2xl font-bold text-gray-800 flex items-center gap-3">
+                    <i class="fa-solid fa-file-excel text-green-600"></i>
+                    퀴즈 문제 자동 추출기
+                </h1>
+                <p class="text-gray-500 mt-1 text-sm">
+                    문제지 이미지나 PDF를 업로드하면 표 형태로 자동 변환해 줍니다.
+                </p>
+            </div>
+            <!-- API Key 입력 영역 추가 -->
+            <div class="flex flex-col gap-1 min-w-[280px]">
+                <label for="apiKeyInput" class="text-xs font-semibold text-gray-600 flex items-center justify-between">
+                    <span><i class="fa-solid fa-key text-amber-500 mr-1"></i>Gemini API 키 (403 오류 방지)</span>
+                    <a href="https://aistudio.google.com/apikey" target="_blank" class="text-blue-600 hover:underline font-normal">키 발급받기</a>
+                </label>
+                <div class="flex gap-2">
+                    <input type="password" id="apiKeyInput" placeholder="AIzaSy... 입력 (자동 저장됨)" class="flex-1 px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <button id="toggleKeyBtn" type="button" class="px-2.5 py-1.5 text-xs bg-gray-100 hover:bg-gray-200 border border-gray-300 rounded-lg text-gray-600" title="보기/숨기기">
+                        <i class="fa-regular fa-eye"></i>
+                    </button>
+                </div>
+            </div>
+        </header>
+
+        <!-- Main Content Area -->
+        <div class="grid grid-cols-1 lg:grid-cols-3 gap-6">
+            
+            <!-- Left Column: Upload -->
+            <div class="lg:col-span-1 bg-white p-6 rounded-xl shadow-sm border border-gray-200 flex flex-col h-full">
+                <h2 class="text-lg font-semibold mb-4 border-b pb-2">파일 업로드</h2>
+                
+                <div id="dropZone" class="drop-zone flex-1 flex flex-col items-center justify-center p-8 text-center cursor-pointer mb-4 hover:bg-gray-50">
+                    <i class="fa-solid fa-cloud-arrow-up text-4xl text-gray-400 mb-3"></i>
+                    <p class="text-gray-600 font-medium mb-1">클릭, 드래그 또는 붙여넣기(Ctrl+V)</p>
+                    <p class="text-xs text-gray-400">지원 형식: JPG, PNG, PDF (최대 10MB)</p>
+                    <input type="file" id="fileInput" class="hidden" accept="image/jpeg, image/png, application/pdf" multiple>
+                </div>
+
+                <!-- Options -->
+                <div class="mb-4 bg-gray-50 p-3 rounded-lg border border-gray-200">
+                    <label class="flex items-center space-x-2 cursor-pointer">
+                        <input type="checkbox" id="extractImageOption" class="w-4 h-4 text-blue-600 rounded border-gray-300 focus:ring-blue-500" checked>
+                        <span class="text-sm font-medium text-gray-700">문항 내 이미지(그림/도표) 영역 같이 추출하기</span>
+                    </label>
+                    <p class="text-xs text-gray-500 mt-1 ml-6">체크 해제 시 텍스트(문제, 보기 등)만 빠르게 추출합니다.</p>
+                </div>
+
+                <!-- Preview Area -->
+                <div id="previewContainer" class="hidden mb-4">
+                    <h3 class="text-sm font-semibold text-gray-600 mb-2">미리보기 (첫 페이지)</h3>
+                    <div class="border rounded overflow-hidden bg-gray-100 flex justify-center max-h-48 relative">
+                        <img id="imagePreview" class="max-w-full max-h-48 object-contain hidden" />
+                        <canvas id="pdfPreview" class="max-w-full max-h-48 hidden"></canvas>
+                        
+                        <div class="absolute bottom-0 left-0 right-0 bg-black bg-opacity-60 text-white text-xs p-1 px-2 truncate flex justify-between">
+                            <span id="fileNameDisplay" class="truncate mr-2"></span>
+                            <span id="fileCountDisplay" class="font-bold text-yellow-300"></span>
+                        </div>
+                    </div>
+                </div>
+
+                <button id="extractBtn" class="w-full bg-blue-600 hover:bg-blue-700 text-white font-medium py-2.5 px-4 rounded-lg transition-colors disabled:opacity-50 disabled:cursor-not-allowed flex justify-center items-center gap-2" disabled>
+                    <i class="fa-solid fa-wand-magic-sparkles"></i>
+                    데이터 추출 시작
+                </button>
+            </div>
+
+            <!-- Right Column: Result Table -->
+            <div class="lg:col-span-2 bg-white rounded-xl shadow-sm border border-gray-200 flex flex-col overflow-hidden relative">
+                <div class="p-4 border-b flex justify-between items-center bg-gray-50">
+                    <h2 class="text-lg font-semibold flex items-center gap-2">
+                        <i class="fa-solid fa-table text-gray-600"></i>
+                        추출 결과
+                    </h2>
+                    <div class="flex gap-2">
+                        <button id="downloadZipBtn" class="px-3 py-1.5 text-sm bg-purple-600 hover:bg-purple-700 border border-purple-600 rounded text-white transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed hidden" disabled>
+                            <i class="fa-solid fa-file-zipper"></i> 이미지 일괄 다운로드(ZIP)
+                        </button>
+                        <button id="copyBtn" class="px-3 py-1.5 text-sm bg-white border border-gray-300 hover:bg-gray-100 rounded text-gray-700 transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                            <i class="fa-regular fa-copy"></i> 복사하기
+                        </button>
+                        <button id="downloadCSVBtn" class="px-3 py-1.5 text-sm bg-green-600 hover:bg-green-700 border border-green-600 rounded text-white transition flex items-center gap-2 disabled:opacity-50 disabled:cursor-not-allowed" disabled>
+                            <i class="fa-solid fa-download"></i> CSV 다운로드
+                        </button>
+                    </div>
+                </div>
+                
+                <div class="spreadsheet-container p-0 flex-1 relative">
+                    <table id="resultTable">
+                        <thead>
+                            <tr>
+                                <th class="header-cell w-10"></th>
+                                <th class="w-64">문제</th>
+                                <th class="w-20">정답</th>
+                                <th>1번보기</th>
+                                <th>2번보기</th>
+                                <th>3번보기</th>
+                                <th>4번보기</th>
+                                <th>5번보기</th>
+                                <th>힌트</th>
+                                <th>이미지 셀삽입(필요시)</th>
+                            </tr>
+                        </thead>
+                        <tbody id="tableBody">
+                            <tr id="emptyStateRow">
+                                <td colspan="10" class="text-center py-20 text-gray-400">
+                                    <div class="flex flex-col items-center justify-center">
+                                        <i class="fa-regular fa-image text-4xl mb-3 text-gray-300"></i>
+                                        <p>파일을 업로드하고 추출을 시작하면 결과가 여기에 표시됩니다.</p>
+                                    </div>
+                                </td>
+                            </tr>
+                        </tbody>
+                    </table>
+                </div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Loading Overlay -->
+    <div id="loadingOverlay" class="fixed inset-0 bg-gray-900 bg-opacity-50 z-50 hidden flex-col items-center justify-center">
+        <div class="bg-white p-8 rounded-xl shadow-2xl flex flex-col items-center max-w-sm w-full mx-4">
+            <div class="spinner mb-4"></div>
+            <h3 class="text-xl font-bold text-gray-800 mb-2">분석 중...</h3>
+            <p id="loadingStatus" class="text-gray-500 text-center text-sm">AI가 문서에서 퀴즈 데이터를<br>추출하고 있습니다.</p>
+            <div class="w-full bg-gray-200 rounded-full h-2.5 mt-6">
+                <div id="progressBar" class="bg-blue-600 h-2.5 rounded-full" style="width: 0%"></div>
+            </div>
+        </div>
+    </div>
+
+    <!-- Error Toast -->
+    <div id="errorToast" class="fixed bottom-4 right-4 bg-red-500 text-white px-6 py-3 rounded shadow-lg transform translate-y-20 opacity-0 transition-all duration-300 z-50 flex items-center gap-3">
+        <i class="fa-solid fa-circle-exclamation"></i>
+        <span id="errorMessage">오류가 발생했습니다.</span>
+    </div>
+
+    <!-- Success Toast -->
+    <div id="successToast" class="fixed bottom-4 right-4 bg-green-500 text-white px-6 py-3 rounded shadow-lg transform translate-y-20 opacity-0 transition-all duration-300 z-50 flex items-center gap-3">
+        <i class="fa-solid fa-circle-check"></i>
+        <span id="successMessage">작업이 완료되었습니다.</span>
+    </div>
+
+    <script>
+        // DOM Elements
+        const apiKeyInput = document.getElementById('apiKeyInput');
+        const toggleKeyBtn = document.getElementById('toggleKeyBtn');
+        const dropZone = document.getElementById('dropZone');
+        const fileInput = document.getElementById('fileInput');
+        const extractBtn = document.getElementById('extractBtn');
+        const previewContainer = document.getElementById('previewContainer');
+        const imagePreview = document.getElementById('imagePreview');
+        const pdfPreview = document.getElementById('pdfPreview');
+        const fileNameDisplay = document.getElementById('fileNameDisplay');
+        const fileCountDisplay = document.getElementById('fileCountDisplay');
+        const tableBody = document.getElementById('tableBody');
+        const emptyStateRow = document.getElementById('emptyStateRow');
+        const copyBtn = document.getElementById('copyBtn');
+        const downloadCSVBtn = document.getElementById('downloadCSVBtn');
+        const downloadZipBtn = document.getElementById('downloadZipBtn');
+        const loadingOverlay = document.getElementById('loadingOverlay');
+        const loadingStatus = document.getElementById('loadingStatus');
+        const progressBar = document.getElementById('progressBar');
+        const errorToast = document.getElementById('errorToast');
+        const successToast = document.getElementById('successToast');
+        const extractImageOption = document.getElementById('extractImageOption');
+
+        // 저장된 API 키 불러오기 & 자동 저장
+        const savedKey = localStorage.getItem('gemini_quiz_api_key');
+        if (savedKey) apiKeyInput.value = savedKey;
+        apiKeyInput.addEventListener('input', () => {
+            localStorage.setItem('gemini_quiz_api_key', apiKeyInput.value.trim());
+        });
+        toggleKeyBtn.addEventListener('click', () => {
+            const isPwd = apiKeyInput.type === 'password';
+            apiKeyInput.type = isPwd ? 'text' : 'password';
+            toggleKeyBtn.innerHTML = isPwd ? '<i class="fa-regular fa-eye-slash"></i>' : '<i class="fa-regular fa-eye"></i>';
+        });
+
+        // State
+        let selectedFiles = [];
+        let extractedData = [];
+        let imageSourcesForCropping = [];
+
+        // Event Listeners for File Selection
+        dropZone.addEventListener('click', () => fileInput.click());
+        dropZone.addEventListener('dragover', (e) => {
+            e.preventDefault();
+            dropZone.classList.add('dragover');
+        });
+        dropZone.addEventListener('dragleave', () => {
+            dropZone.classList.remove('dragover');
+        });
+        dropZone.addEventListener('drop', (e) => {
+            e.preventDefault();
+            dropZone.classList.remove('dragover');
+            if (e.dataTransfer.files.length > 0) handleFiles(e.dataTransfer.files);
+        });
+        fileInput.addEventListener('change', (e) => {
+            if (e.target.files.length > 0) handleFiles(e.target.files);
+        });
+        document.addEventListener('paste', (e) => {
+            const items = e.clipboardData.items;
+            const pastedFiles = [];
+            for (let i = 0; i < items.length; i++) {
+                if (items[i].type.indexOf('image') !== -1 || items[i].type === 'application/pdf') {
+                    const file = items[i].getAsFile();
+                    if (file) pastedFiles.push(file);
+                }
+            }
+            if (pastedFiles.length > 0) {
+                handleFiles(pastedFiles);
+                showToast(successToast, '클립보드에서 이미지를 불러왔습니다.');
+            }
+        });
+
+        extractBtn.addEventListener('click', processFiles);
+        copyBtn.addEventListener('click', copyToClipboard);
+        downloadCSVBtn.addEventListener('click', downloadCSV);
+        downloadZipBtn.addEventListener('click', downloadImagesZip);
+
+        async function handleFiles(files) {
+            const validFiles = Array.from(files).filter(file => 
+                file.type.startsWith('image/') || file.type === 'application/pdf'
+            );
+            if (validFiles.length === 0) {
+                showToast(errorToast, '지원하지 않는 파일 형식입니다. 이미지나 PDF를 올려주세요.');
+                return;
+            }
+            const MAX_SIZE = 10 * 1024 * 1024;
+            if (validFiles.some(f => f.size > MAX_SIZE)) {
+                showToast(errorToast, '파일 크기는 10MB를 초과할 수 없습니다.');
+                return;
+            }
+            selectedFiles = validFiles;
+            extractBtn.disabled = false;
+            previewContainer.classList.remove('hidden');
+            const firstFile = selectedFiles[0];
+            fileNameDisplay.textContent = firstFile.name;
+            fileCountDisplay.textContent = selectedFiles.length > 1 ? `외 ${selectedFiles.length - 1}개` : '';
+            if (firstFile.type.startsWith('image/')) showImagePreview(firstFile);
+            else if (firstFile.type === 'application/pdf') await showPdfPreview(firstFile);
+        }
+
+        function showImagePreview(file) {
+            const reader = new FileReader();
+            reader.onload = (e) => {
+                imagePreview.src = e.target.result;
+                imagePreview.classList.remove('hidden');
+                pdfPreview.classList.add('hidden');
+            };
+            reader.readAsDataURL(file);
+        }
+
+        async function showPdfPreview(file) {
+            try {
+                imagePreview.classList.add('hidden');
+                pdfPreview.classList.remove('hidden');
+                const fileURL = URL.createObjectURL(file);
+                const pdf = await pdfjsLib.getDocument(fileURL).promise;
+                const page = await pdf.getPage(1);
+                const viewport = page.getViewport({ scale: 1.0 });
+                const context = pdfPreview.getContext('2d');
+                pdfPreview.height = viewport.height;
+                pdfPreview.width = viewport.width;
+                await page.render({ canvasContext: context, viewport }).promise;
+                URL.revokeObjectURL(fileURL);
+            } catch (error) {
+                console.error('PDF Preview Error:', error);
+                pdfPreview.classList.add('hidden');
+                showToast(errorToast, 'PDF 미리보기를 생성할 수 없습니다.');
+            }
+        }
+
+        async function processFiles() {
+            const apiKey = apiKeyInput.value.trim();
+            if (!apiKey) {
+                showToast(errorToast, '상단 입력창에 Gemini API 키를 먼저 입력해 주세요.');
+                apiKeyInput.focus();
+                return;
+            }
+            if (selectedFiles.length === 0) return;
+
+            const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+
+            showLoading();
+            extractedData = [];
+            imageSourcesForCropping = [];
+            const isExtractImage = extractImageOption.checked;
+            updateProgress(0, '파일 변환 준비 중...');
+
+            try {
+                let allInlineData = [];
+                let totalItems = selectedFiles.length;
+                let currentItem = 0;
+
+                for (const file of selectedFiles) {
+                    currentItem++;
+                    updateProgress((currentItem / totalItems) * 30, `파일 변환 중 (${currentItem}/${totalItems})...`);
+                    if (file.type.startsWith('image/')) {
+                        const base64Data = await fileToBase64(file);
+                        imageSourcesForCropping.push(base64Data);
+                        allInlineData.push({
+                            inlineData: { mimeType: file.type, data: base64Data.split(',')[1] }
+                        });
+                    } else if (file.type === 'application/pdf') {
+                        updateProgress((currentItem / totalItems) * 30, `PDF 페이지 추출 중 (${currentItem}/${totalItems})...`);
+                        const pdfBase64Images = await pdfToBase64Images(file);
+                        pdfBase64Images.forEach(img => {
+                            imageSourcesForCropping.push(img);
+                            allInlineData.push({
+                                inlineData: { mimeType: "image/jpeg", data: img.split(',')[1] }
+                            });
+                        });
+                    }
+                }
+
+                if (allInlineData.length > 15) {
+                    throw new Error("너무 많은 페이지/이미지입니다. 한 번에 15장 이하로 시도해주세요.");
+                }
+
+                updateProgress(50, 'AI 분석 요청 준비 중...');
+
+                const currentSchema = {
+                    type: "ARRAY",
+                    description: "List of quiz questions extracted from the image/pdf",
+                    items: {
+                        type: "OBJECT",
+                        properties: {
+                            "문제": { type: "STRING", description: "The question text itself. Includes number if present." },
+                            "정답": { type: "STRING", description: "The correct answer (number or text)." },
+                            "1번보기": { type: "STRING", description: "Option 1 text." },
+                            "2번보기": { type: "STRING", description: "Option 2 text." },
+                            "3번보기": { type: "STRING", description: "Option 3 text." },
+                            "4번보기": { type: "STRING", description: "Option 4 text." },
+                            "5번보기": { type: "STRING", description: "Option 5 text." },
+                            "힌트": { type: "STRING", description: "Hint text if any." },
+                            "이미지 셀삽입(필요시)": { type: "STRING", description: "Description or URL of image." }
+                        },
+                        required: ["문제", "정답", "1번보기", "2번보기", "3번보기", "4번보기", "5번보기", "힌트", "이미지 셀삽입(필요시)"]
+                    }
+                };
+
+                let currentPrompt = `You are an assistant that extracts quiz data from images/documents and converts it into a structured format for a spreadsheet.
+Extract EVERY single question found in the provided image(s).
+Map the extracted data to the provided JSON schema.
+If a question is multiple choice, put the options into "1번보기", "2번보기", etc.
+If it is a short answer or essay question, leave the "보기" fields as empty strings.
+If an answer is provided in the image, put it in "정답". If not visible, try to infer it if obvious, or leave blank.
+If there is a hint, put it in "힌트".
+Ensure ALL properties exist for EVERY item, even if empty string "".`;
+
+                if (isExtractImage) {
+                    currentSchema.items.properties["이미지영역"] = {
+                        type: "ARRAY",
+                        description: "Bounding box [ymin, xmin, ymax, xmax] in 0-1000 scale if an image/diagram exists. Empty array if none.",
+                        items: { type: "INTEGER" }
+                    };
+                    currentSchema.items.properties["이미지페이지"] = {
+                        type: "INTEGER",
+                        description: "1-based page index of the image. 0 if none."
+                    };
+                    currentSchema.items.required.push("이미지영역", "이미지페이지");
+                    currentPrompt += `\nIf the question includes a diagram, chart, or picture, you MUST provide its bounding box in the '이미지영역' field as an array of 4 integers: [ymin, xmin, ymax, xmax] normalized to 0-1000. Also provide the 1-based index of the image in '이미지페이지'. If no image, return [] and 0.`;
+                }
+
+                const payload = {
+                    contents: [{ role: "user", parts: [{ text: currentPrompt }, ...allInlineData] }],
+                    generationConfig: {
+                        responseMimeType: "application/json",
+                        responseSchema: currentSchema,
+                        temperature: 0.1
+                    }
+                };
+
+                updateProgress(70, 'AI 분석 중... (시간이 걸릴 수 있습니다)');
+
+                const response = await fetch(API_URL, {
+                    method: 'POST',
+                    headers: { 'Content-Type': 'application/json' },
+                    body: JSON.stringify(payload)
+                });
+
+                if (!response.ok) {
+                    throw new Error(`API 요청 실패: ${response.status}`);
+                }
+
+                const result = await response.json();
+                updateProgress(90, '결과 처리 중...');
+
+                if (result.candidates && result.candidates[0]?.content?.parts?.[0]?.text) {
+                    const parsedJson = JSON.parse(result.candidates[0].content.parts[0].text);
+                    extractedData = parsedJson;
+                    await renderTable(extractedData);
+                    copyBtn.disabled = false;
+                    downloadCSVBtn.disabled = false;
+                    downloadZipBtn.disabled = false;
+                    if (isExtractImage) downloadZipBtn.classList.remove('hidden');
+                    else downloadZipBtn.classList.add('hidden');
+                    updateProgress(100, '완료!');
+                    setTimeout(hideLoading, 500);
+                    showToast(successToast, '데이터 추출이 완료되었습니다.');
+                } else {
+                    throw new Error("API 응답에서 데이터를 찾을 수 없습니다.");
+                }
+            } catch (error) {
+                console.error("Extraction error:", error);
+                hideLoading();
+                showToast(errorToast, error.message || '데이터 추출 중 오류가 발생했습니다.');
+            }
+        }
+
+        function fileToBase64(file) {
+            return new Promise((resolve, reject) => {
+                const reader = new FileReader();
+                reader.readAsDataURL(file);
+                reader.onload = () => resolve(reader.result);
+                reader.onerror = error => reject(error);
+            });
+        }
+
+        async function pdfToBase64Images(file) {
+            const images = [];
+            const fileURL = URL.createObjectURL(file);
+            try {
+                const pdf = await pdfjsLib.getDocument(fileURL).promise;
+                const maxPages = Math.min(pdf.numPages, 10);
+                for (let i = 1; i <= maxPages; i++) {
+                    const page = await pdf.getPage(i);
+                    const viewport = page.getViewport({ scale: 1.5 });
+                    const canvas = document.createElement('canvas');
+                    canvas.height = viewport.height;
+                    canvas.width = viewport.width;
+                    await page.render({ canvasContext: canvas.getContext('2d'), viewport }).promise;
+                    images.push(canvas.toDataURL('image/jpeg', 0.8));
+                }
+                return images;
+            } finally {
+                URL.revokeObjectURL(fileURL);
+            }
+        }
+
+        async function cropImage(dataUrl, bbox) {
+            return new Promise((resolve) => {
+                if (!bbox || bbox.length !== 4) return resolve(null);
+                const img = new Image();
+                img.onload = () => {
+                    const ymin = (bbox[0] / 1000) * img.height;
+                    const xmin = (bbox[1] / 1000) * img.width;
+                    const ymax = (bbox[2] / 1000) * img.height;
+                    const xmax = (bbox[3] / 1000) * img.width;
+                    const width = xmax - xmin;
+                    const height = ymax - ymin;
+                    if (width <= 0 || height <= 0) return resolve(null);
+                    const padding = 10;
+                    const drawX = Math.max(0, xmin - padding);
+                    const drawY = Math.max(0, ymin - padding);
+                    const drawW = Math.min(img.width - drawX, width + padding * 2);
+                    const drawH = Math.min(img.height - drawY, height + padding * 2);
+                    const canvas = document.createElement('canvas');
+                    canvas.width = drawW;
+                    canvas.height = drawH;
+                    const ctx = canvas.getContext('2d');
+                    ctx.fillStyle = '#FFFFFF';
+                    ctx.fillRect(0, 0, drawW, drawH);
+                    ctx.drawImage(img, drawX, drawY, drawW, drawH, 0, 0, drawW, drawH);
+                    resolve(canvas.toDataURL('image/png', 1.0));
+                };
+                img.onerror = () => resolve(null);
+                img.src = dataUrl;
+            });
+        }
+
+        async function renderTable(data) {
+            tableBody.innerHTML = '';
+            if (!data || data.length === 0) {
+                tableBody.appendChild(emptyStateRow);
+                return;
+            }
+            const keys = ["문제", "정답", "1번보기", "2번보기", "3번보기", "4번보기", "5번보기", "힌트"];
+            for (let i = 0; i < data.length; i++) {
+                const row = data[i];
+                const tr = document.createElement('tr');
+                const th = document.createElement('td');
+                th.className = 'header-cell';
+                th.textContent = i + 1;
+                tr.appendChild(th);
+                keys.forEach(key => {
+                    const td = document.createElement('td');
+                    const text = row[key] != null ? String(row[key]) : "";
+                    td.innerHTML = escapeHtml(text).replace(/\n/g, '<br>');
+                    tr.appendChild(td);
+                });
+                const tdImg = document.createElement('td');
+                if (row["이미지영역"] && row["이미지영역"].length === 4 && row["이미지페이지"] > 0) {
+                    const pageIdx = row["이미지페이지"] - 1;
+                    if (imageSourcesForCropping[pageIdx]) {
+                        const croppedDataUrl = await cropImage(imageSourcesForCropping[pageIdx], row["이미지영역"]);
+                        if (croppedDataUrl) {
+                            row["_cropped_image"] = croppedDataUrl;
+                            tdImg.innerHTML = `<div class="flex flex-col items-center justify-center gap-1.5 p-1"><img src="${croppedDataUrl}" class="max-h-24 border rounded shadow-sm bg-white"><span class="text-xs text-gray-400 font-medium">[추출됨]</span></div>`;
+                        } else {
+                            tdImg.textContent = "추출 실패";
+                        }
+                    }
+                } else {
+                    tdImg.innerHTML = escapeHtml(row["이미지 셀삽입(필요시)"] != null ? String(row["이미지 셀삽입(필요시)"]) : "");
+                }
+                tr.appendChild(tdImg);
+                tableBody.appendChild(tr);
+            }
+        }
+
+        function copyToClipboard() {
+            const keys = ["문제", "정답", "1번보기", "2번보기", "3번보기", "4번보기", "5번보기", "힌트"];
+            let tsvContent = keys.concat(["이미지 셀삽입(필요시)"]).join("\t") + "\n";
+            extractedData.forEach(row => {
+                const rowData = keys.map(key => {
+                    let cellVal = row[key] != null ? String(row[key]) : "";
+                    if (cellVal.includes('\n') || cellVal.includes('\t') || cellVal.includes('"')) {
+                        cellVal = '"' + cellVal.replace(/"/g, '""') + '"';
+                    }
+                    return cellVal;
+                });
+                if (row["_cropped_image"]) rowData.push('[이미지 추출됨 - ZIP 파일 다운로드 후 활용]');
+                else {
+                    let imgVal = row["이미지 셀삽입(필요시)"] != null ? String(row["이미지 셀삽입(필요시)"]) : "";
+                    if (imgVal.includes('\n') || imgVal.includes('\t') || imgVal.includes('"')) imgVal = '"' + imgVal.replace(/"/g, '""') + '"';
+                    rowData.push(imgVal);
+                }
+                tsvContent += rowData.join("\t") + "\n";
+            });
+            const textarea = document.createElement('textarea');
+            textarea.value = tsvContent;
+            document.body.appendChild(textarea);
+            textarea.select();
+            try {
+                document.execCommand('copy');
+                showToast(successToast, '클립보드에 복사되었습니다. 스프레드시트에 붙여넣기(Ctrl+V) 하세요.');
+            } catch (err) {
+                showToast(errorToast, '복사에 실패했습니다.');
+            } finally {
+                document.body.removeChild(textarea);
+            }
+        }
+
+        function downloadCSV() {
+            if (extractedData.length === 0) return;
+            const keys = ["문제", "정답", "1번보기", "2번보기", "3번보기", "4번보기", "5번보기", "힌트"];
+            let csvContent = "\uFEFF" + keys.concat(["이미지 셀삽입(필요시)"]).join(",") + "\r\n";
+            extractedData.forEach(row => {
+                const rowData = keys.map(key => {
+                    let cellVal = row[key] != null ? String(row[key]) : "";
+                    if (cellVal.includes(',') || cellVal.includes('\n') || cellVal.includes('\r') || cellVal.includes('"')) {
+                        cellVal = '"' + cellVal.replace(/"/g, '""') + '"';
+                    }
+                    return cellVal;
+                });
+                if (row["_cropped_image"]) rowData.push('[이미지 추출됨 - ZIP 파일 다운로드 후 활용]');
+                else {
+                    let imgVal = row["이미지 셀삽입(필요시)"] != null ? String(row["이미지 셀삽입(필요시)"]) : "";
+                    if (imgVal.includes(',') || imgVal.includes('\n') || imgVal.includes('\r') || imgVal.includes('"')) imgVal = '"' + imgVal.replace(/"/g, '""') + '"';
+                    rowData.push(imgVal);
+                }
+                csvContent += rowData.join(",") + "\r\n";
+            });
+            const blob = new Blob([csvContent], { type: 'text/csv;charset=utf-8;' });
+            const url = URL.createObjectURL(blob);
+            const a = document.createElement('a');
+            a.href = url;
+            a.download = `퀴즈추출_${new Date().getTime()}.csv`;
+            a.click();
+            URL.revokeObjectURL(url);
+            showToast(successToast, 'CSV 파일이 다운로드되었습니다.');
+        }
+
+        async function downloadImagesZip() {
+            if (extractedData.length === 0) return;
+            showLoading();
+            updateProgress(10, 'ZIP 파일 생성 준비 중...');
+            const zip = new JSZip();
+            let imgCount = 0;
+            try {
+                for (let i = 0; i < extractedData.length; i++) {
+                    const row = extractedData[i];
+                    if (row["이미지영역"] && row["이미지영역"].length === 4 && row["이미지페이지"] > 0) {
+                        const pageIdx = row["이미지페이지"] - 1;
+                        if (imageSourcesForCropping[pageIdx]) {
+                            let qNum = `${i + 1}`;
+                            const match = (row["문제"] || "").match(/^\s*(\d+)/);
+                            if (match) qNum = match[1];
+                            const croppedDataUrl = await cropImage(imageSourcesForCropping[pageIdx], row["이미지영역"]);
+                            if (croppedDataUrl) {
+                                zip.file(`${qNum}.png`, croppedDataUrl.split(',')[1], { base64: true });
+                                imgCount++;
+                            }
+                        }
+                    }
+                    updateProgress(10 + Math.floor((i / extractedData.length) * 40), `이미지 자르는 중... (${i + 1}/${extractedData.length})`);
+                }
+                if (imgCount === 0) {
+                    hideLoading();
+                    showToast(errorToast, '추출할 수 있는 이미지가 문서에 없습니다.');
+                    return;
+                }
+                updateProgress(70, 'ZIP 파일 압축 중...');
+                const content = await zip.generateAsync({ type: "blob" }, (metadata) => {
+                    updateProgress(70 + Math.floor(metadata.percent * 0.25), `압축 중... ${metadata.percent.toFixed(0)}%`);
+                });
+                const url = URL.createObjectURL(content);
+                const a = document.createElement('a');
+                a.href = url;
+                a.download = `퀴즈이미지_${new Date().getTime()}.zip`;
+                a.click();
+                URL.revokeObjectURL(url);
+                hideLoading();
+                showToast(successToast, `총 ${imgCount}개의 이미지가 ZIP으로 다운로드되었습니다.`);
+            } catch (error) {
+                console.error("ZIP Generation error:", error);
+                hideLoading();
+                showToast(errorToast, 'ZIP 파일 생성 중 오류가 발생했습니다.');
+            }
+        }
+
+        function escapeHtml(unsafe) {
+            return unsafe.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;").replace(/'/g, "&#039;");
+        }
+        function showLoading() {
+            loadingOverlay.classList.remove('hidden');
+            loadingOverlay.classList.add('flex');
+            updateProgress(5, '준비 중...');
+        }
+        function hideLoading() {
+            loadingOverlay.classList.add('hidden');
+            loadingOverlay.classList.remove('flex');
+        }
+        function updateProgress(percent, text) {
+            progressBar.style.width = `${percent}%`;
+            if (text) loadingStatus.innerHTML = text;
+        }
+        function showToast(element, message) {
+            element.querySelector('span').textContent = message;
+            element.classList.remove('translate-y-20', 'opacity-0');
+            setTimeout(() => element.classList.add('translate-y-20', 'opacity-0'), 3000);
+        }
+    </script>
+</body>
+</html>
