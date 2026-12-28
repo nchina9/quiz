@@ -96,14 +96,14 @@
                     문제지 이미지나 PDF를 업로드하면 표 형태로 자동 변환해 줍니다.
                 </p>
             </div>
-            <!-- API Key 입력 영역 추가 -->
+            <!-- API Key 입력 영역 -->
             <div class="flex flex-col gap-1 min-w-[280px]">
                 <label for="apiKeyInput" class="text-xs font-semibold text-gray-600 flex items-center justify-between">
                     <span><i class="fa-solid fa-key text-amber-500 mr-1"></i>Gemini API 키 (403 오류 방지)</span>
                     <a href="https://aistudio.google.com/apikey" target="_blank" class="text-blue-600 hover:underline font-normal">키 발급받기</a>
                 </label>
                 <div class="flex gap-2">
-                    <input type="password" id="apiKeyInput" placeholder="AIzaSy... 입력 (자동 저장됨)" class="flex-1 px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
+                    <input type="password" id="apiKeyInput" placeholder="API 키 입력 (자동 저장됨)" class="flex-1 px-3 py-1.5 text-sm border border-gray-300 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500">
                     <button id="toggleKeyBtn" type="button" class="px-2.5 py-1.5 text-xs bg-gray-100 hover:bg-gray-200 border border-gray-300 rounded-lg text-gray-600" title="보기/숨기기">
                         <i class="fa-regular fa-eye"></i>
                     </button>
@@ -271,24 +271,35 @@
         let extractedData = [];
         let imageSourcesForCropping = [];
 
+        // 브라우저 기본 드래그 열기 방지
+        window.addEventListener('dragover', (e) => e.preventDefault());
+        window.addEventListener('drop', (e) => e.preventDefault());
+
         // Event Listeners for File Selection
         dropZone.addEventListener('click', () => fileInput.click());
         dropZone.addEventListener('dragover', (e) => {
             e.preventDefault();
+            e.stopPropagation();
             dropZone.classList.add('dragover');
         });
-        dropZone.addEventListener('dragleave', () => {
+        dropZone.addEventListener('dragleave', (e) => {
+            e.preventDefault();
+            e.stopPropagation();
             dropZone.classList.remove('dragover');
         });
         dropZone.addEventListener('drop', (e) => {
             e.preventDefault();
+            e.stopPropagation();
             dropZone.classList.remove('dragover');
-            if (e.dataTransfer.files.length > 0) handleFiles(e.dataTransfer.files);
+            if (e.dataTransfer && e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+                handleFiles(e.dataTransfer.files);
+            }
         });
         fileInput.addEventListener('change', (e) => {
-            if (e.target.files.length > 0) handleFiles(e.target.files);
+            if (e.target.files && e.target.files.length > 0) handleFiles(e.target.files);
         });
         document.addEventListener('paste', (e) => {
+            if (!e.clipboardData || !e.clipboardData.items) return;
             const items = e.clipboardData.items;
             const pastedFiles = [];
             for (let i = 0; i < items.length; i++) {
@@ -370,7 +381,7 @@
             }
             if (selectedFiles.length === 0) return;
 
-            const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-2.5-flash:generateContent?key=${encodeURIComponent(apiKey)}`;
+            const API_URL = `https://generativelanguage.googleapis.com/v1beta/models/gemini-3-flash-preview:generateContent?key=${encodeURIComponent(apiKey)}`;
 
             showLoading();
             extractedData = [];
@@ -466,7 +477,10 @@ Ensure ALL properties exist for EVERY item, even if empty string "".`;
 
                 const response = await fetch(API_URL, {
                     method: 'POST',
-                    headers: { 'Content-Type': 'application/json' },
+                    headers: {
+                        'Content-Type': 'application/json',
+                        'x-goog-api-key': apiKey
+                    },
                     body: JSON.stringify(payload)
                 });
 
@@ -477,7 +491,7 @@ Ensure ALL properties exist for EVERY item, even if empty string "".`;
                 const result = await response.json();
                 updateProgress(90, '결과 처리 중...');
 
-                if (result.candidates && result.candidates[0]?.content?.parts?.[0]?.text) {
+                if (result.candidates && result.candidates[0] && result.candidates[0].content && result.candidates[0].content.parts && result.candidates[0].content.parts[0] && result.candidates[0].content.parts[0].text) {
                     const parsedJson = JSON.parse(result.candidates[0].content.parts[0].text);
                     extractedData = parsedJson;
                     await renderTable(extractedData);
